@@ -54,11 +54,6 @@ on:
         type: string
         default: |
           azure/content/
-      max_version:
-        description: Do not promote past this version (empty = no cap).
-        required: false
-        type: string
-        default: ''
       auto_merge:
         description: Enable auto-merge on the PR (merges when the caller's required checks pass).
         required: false
@@ -87,7 +82,7 @@ on:
         default: Content
     outputs:
       result:
-        description: promoted | already-current | below-floor | capped | pr-open | not-content-only | no-current
+        description: promoted | already-current | below-floor | pr-open | not-content-only | no-current
         value: ${{ jobs.bump.outputs.result }}
       version:
         value: ${{ jobs.bump.outputs.version }}
@@ -120,7 +115,6 @@ jobs:
       PIN_KEY: ${{ inputs.pin_key }}
       FLOOR_KEY: ${{ inputs.floor_key }}
       CONTENT_ONLY_PATHS: ${{ inputs.content_only_paths }}
-      MAX_VERSION: ${{ inputs.max_version }}
       DEFAULT_BRANCH: ${{ inputs.default_branch }}
       BRANCH_NAME: ${{ inputs.branch_name }}
       COMMITTER_NAME: ${{ inputs.committer_name }}
@@ -179,9 +173,6 @@ jobs:
           fi
           if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$VERSION"; then
             decide below-floor "${VERSION} is older than ${FLOOR_KEY} ${FLOOR}; a content pin may not lag the module pin."; exit 0
-          fi
-          if [ -n "$MAX_VERSION" ] && ! lte "$VERSION" "$MAX_VERSION"; then
-            decide capped "${VERSION} is above the promotion cap ${MAX_VERSION}."; exit 0
           fi
 
           # Existing open bot PR: leave it alone (one at a time).
