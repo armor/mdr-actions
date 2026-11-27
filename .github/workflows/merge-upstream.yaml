@@ -65,7 +65,7 @@ on:
         default: armorsa
     outputs:
       result:
-        description: merged | pr-opened | not-pin-only-pr-opened | conflict-pr-opened | up-to-date (also when a sync PR is already open)
+        description: merged | pr-opened | not-pin-only-pr-opened | conflict-pr-opened | up-to-date (also when a sync PR someone has worked on is open)
         value: ${{ jobs.merge.outputs.result }}
       pr_url:
         value: ${{ jobs.merge.outputs.pr_url }}
@@ -135,14 +135,28 @@ jobs:
             echo "Already contains upstream/${UPSTREAM_BRANCH}; nothing to merge." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # One sync PR at a time, whoever opened it: a sync awaiting review is
-          # left alone; the next upstream push re-runs this workflow after it merges.
-          OPEN_PR="$(gh pr list --state open --search 'in:title "Infrastructure-modules version"' --json url --jq '.[0].url // empty')"
-          if [ -n "$OPEN_PR" ]; then
-            { echo "up_to_date=true"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
-            echo "A sync PR is already open and awaiting review: ${OPEN_PR}. Skipping until it is merged." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          # One sync PR at a time. A sync PR this bot opened that nobody has
+          # touched (still its single merge commit, no reviews) is superseded:
+          # closed with a pointer to this run, branch deleted, and this run opens
+          # a fresh one from the upstream tip, which contains everything the old
+          # one did. A sync PR a person opened, pushed to (conflict resolution)
+          # or reviewed is left alone; the next upstream push re-runs this after
+          # it merges.
+          BOT_LOGIN="$(gh api user --jq .login)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          for PR in $(gh pr list --state open --search 'in:title "Infrastructure-modules version"' --json number --jq '.[].number'); do
+            read -r AUTHOR COMMITS REVIEWS < <(gh pr view "$PR" --json author,commits,reviews \
+              --jq '"\(.author.login) \(.commits | length) \(.reviews | length)"')
+            if [ "$AUTHOR" = "$BOT_LOGIN" ] && [ "$COMMITS" = "1" ] && [ "$REVIEWS" = "0" ]; then
+              gh pr close "$PR" --delete-branch \
+                --comment "Superseded: upstream/${UPSTREAM_BRANCH} moved on before this was merged. A fresh sync PR follows from ${RUN_URL}."
+              echo "Closed untouched sync PR #${PR}; opening a fresh one." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              { echo "up_to_date=true"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
+              echo "Sync PR #${PR} is open and has been worked on (author ${AUTHOR}, ${COMMITS} commits, ${REVIEWS} reviews). Skipping until it is merged or closed." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
           echo "up_to_date=false" >> "$GITHUB_OUTPUT"
           pin() { git show "$1:${PIN_FILE}" | jq -r --arg k "$2" '.[$k] // empty'; }
           {
