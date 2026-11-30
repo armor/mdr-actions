@@ -1,0 +1,77 @@
+# Content release: library to customer
+
+How a change in a SIEM content library reaches `mdr-infrastructure-live-customer`,
+what happens by itself, and when a person still has to act.
+
+## The chain
+
+1. A pull request merges to `master` in `siem-rule-library`, `siem-kql-parser-library`
+   or `siem-schema-library`. The library's CI releases it and tells
+   `mdr-infrastructure-modules`.
+2. `mdr-infrastructure-modules` imports the latest release of every library, validates
+   it, releases a new version, syncs it to `mdr-infrastructure-modules-customer` and tells
+   `mdr-infrastructure-live-staging`.
+3. `mdr-infrastructure-live-staging` opens a pull request that bumps the `xdr-content`
+   pin in `azure/.template/versions.json` to the newest modules version. The bump is
+   opened only if the modules release is content-only (see below).
+4. The pull request runs Validation, the regression suite and `bump-guard`. Once it
+   merges, staging tells `mdr-infrastructure-live-customer`.
+5. `mdr-infrastructure-live-customer` merges staging `master` in, with the usual
+   `Infrastructure-modules version X & content Y` subject, and releases.
+
+Steps 1, 2 and the hand-offs are always automatic. Steps 3 and 5 are prepared by the bot
+(`armorsa`) and, depending on the repository variable `AUTO_PROMOTE`, either merged by it
+or left as a pull request for a person.
+
+## What counts as content-only
+
+A modules release is promoted by the bot only when every file it changed, measured on
+`mdr-infrastructure-modules-customer` between the old and new pins, is under one of the
+paths listed in `bump-content-pin.yaml` in staging: rules, packs, threat hunting, parsers,
+schemas, and their changelog and version-pointer files. Anything else, for example a
+watchlist, workbook, playbook, automation rule or Terraform change, is left for a person,
+exactly as today, and the run's summary names the files that put it out of scope.
+
+On the customer side, only a merge that changes nothing but the `xdr-content` key is ever
+pushed without a person. A merge that also moves `global_ref` or touches a template opens a
+pull request for review.
+
+## When a person still acts
+
+- A modules release that is not content-only: open the `global_ref` bump on staging by hand
+  and sync customer as before.
+- A template or terragrunt change on staging: it crosses to customer in the bot's merge, but
+  as a pull request that a person reviews and merges.
+- A merge conflict on customer: the bot opens a pull request whose merge commit contains the
+  conflict markers. Resolve them on that branch and merge.
+- The first value of a pin: the bot never sets a key that is absent.
+
+## The switches
+
+| Where | Setting | Off (default) | On |
+|---|---|---|---|
+| staging | repository variable `AUTO_PROMOTE` | the bot's bump PR waits for a person to merge | auto-merge once Validation, regression and `bump-guard` pass; needs `armorsa` on the bypass list of the pull-request rule and auto-merge allowed on the repository |
+| customer | repository variable `AUTO_PROMOTE` | every merge opens a pull request | a pin-only merge is pushed to `master`; anything else still opens a pull request |
+
+Off is not "do nothing": the bot still runs and opens the pull request. To stop it entirely,
+disable the workflow on the repository's Actions page.
+
+## The workflows
+
+| Repository | Workflow | Does |
+|---|---|---|
+| `mdr-infrastructure-modules` | `ci.yml`, job `notify-staging` | sends the dispatch to staging after the mirror sync |
+| `mdr-infrastructure-live-staging` | `bump-content-pin.yaml` | calls `bump-version-pin.yaml` here on dispatch, by hand, or after a merge to `master` that changes `versions.json` |
+| `mdr-infrastructure-live-staging` | `bump-guard.yaml` | required check: a bot pull request must be a clean content pin bump; a person's pull request passes as-is |
+| `mdr-infrastructure-live-staging` | `staging-ci.yaml`, jobs `content-version` and `notify-customer` | sends the dispatch to customer after every merge to `master` |
+| `mdr-infrastructure-live-customer` | `merge-upstream.yaml` | calls `merge-upstream.yaml` here on dispatch or by hand |
+
+Staging-only files never reach customer: the customer caller lists them in `exclude_paths`
+and the merge keeps customer's copy of each.
+
+## Reading a run
+
+Every stop is a green run with the reason in its summary: `already-current`,
+`below-floor`, `pr-open`, `not-content-only`, `up-to-date`. A red run means something
+failed, most often a tag missing on the mirror or a push rejected because `master` moved;
+the next run retries.

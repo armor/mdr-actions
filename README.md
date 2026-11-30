@@ -17,6 +17,8 @@ Reusable GitHub workflows shared by Quantum repositories.
 | `bump-version-pin.yaml` | Promote a content-only release: bump a pin key in the caller's versions file on a bot branch, open a PR with generated release notes, optionally enable auto-merge. One open bump PR at a time. |
 | `merge-upstream.yaml` | Merge an upstream repository's default branch into the caller's with the standard release subject and notes; push directly or open a PR; excluded paths stay as-is; conflicts fall back to a PR. |
 
+How the content release chain uses the last three, what is automatic and when a person still acts: [docs/content-release.md](docs/content-release.md).
+
 Single-consumer automation deliberately stays in its own repository —
 centralizing a one-off adds indirection without reuse.
 
