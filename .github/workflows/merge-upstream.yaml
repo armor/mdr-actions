@@ -16,8 +16,10 @@ name: Merge Upstream
 # - Paths listed in exclude_paths are kept as they are in the caller
 #   ("ours"): upstream-only operational files never cross over, even into
 #   a pull request, and a modify/delete on them never counts as a conflict.
-# Any other conflict is committed with its markers and handed to a pull
-# request; validation fails until a person resolves it.
+# Any other conflict is committed with its markers and handed to a DRAFT
+# pull request: GitHub refuses to merge a draft, so a person has to resolve
+# the markers and mark it ready. (The pre-commit merge-conflict hook does
+# not catch committed markers; it only looks during an in-progress merge.)
 
 on:
   workflow_call:
@@ -268,16 +270,21 @@ jobs:
             # so the same pre-commit check blocks them until a person decides.
             while IFS= read -r file; do
               [ -z "$file" ] && continue
-              stages="$(git ls-files -u -- "$file" | awk '{print $3}' | sort -u | tr '\n' ' ')"
-              case " $stages " in
-                *" 2 "*" 3 "*) ;;  # both sides present: git already wrote markers
-                *" 3 "*)  # deleted here, modified upstream: upstream's copy is in the tree
-                  { echo "<<<<<<< HEAD (deleted in this repository)"; echo "======="; cat "$file"; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (modified)"; } > "${file}.merge-tmp"
-                  mv "${file}.merge-tmp" "$file" ;;
-                *" 2 "*)  # modified here, deleted upstream: our copy is in the tree
-                  { echo "<<<<<<< HEAD (modified in this repository)"; cat "$file"; echo "======="; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (deleted)"; } > "${file}.merge-tmp"
-                  mv "${file}.merge-tmp" "$file" ;;
-              esac
+              stages="$(git ls-files -u -- "$file" | awk '{print $3}' | sort -u)"
+              has_ours=false; has_theirs=false
+              printf '%s\n' "$stages" | grep -qx 2 && has_ours=true
+              printf '%s\n' "$stages" | grep -qx 3 && has_theirs=true
+              if [ "$has_ours" = true ] && [ "$has_theirs" = true ]; then
+                : # both sides present: git already wrote the markers
+              elif [ "$has_theirs" = true ]; then
+                # deleted here, modified upstream: upstream's copy is in the tree
+                { echo "<<<<<<< HEAD (deleted in this repository)"; echo "======="; cat "$file"; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (modified)"; } > "${file}.merge-tmp"
+                mv "${file}.merge-tmp" "$file"
+              elif [ "$has_ours" = true ]; then
+                # modified here, deleted upstream: our copy is in the tree
+                { echo "<<<<<<< HEAD (modified in this repository)"; cat "$file"; echo "======="; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (deleted)"; } > "${file}.merge-tmp"
+                mv "${file}.merge-tmp" "$file"
+              fi
             done <<< "$CONFLICTS"
             git add -A
             git commit --no-verify -m "$SUBJECT"
@@ -318,10 +325,16 @@ jobs:
               echo "Pushed '${SUBJECT}' to ${DEFAULT_BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            # The default branch moved while this merge was being made. The merge
-            # is still valid; offer it as a pull request instead of losing it.
-            PUSH_REJECTED=true
-            echo "::warning::Push to ${DEFAULT_BRANCH} was rejected because it moved; opening a pull request instead."
+            # The merge is still valid; offer it as a pull request instead of
+            # losing it. Say why: the branch moved, or the push was refused.
+            git fetch --quiet origin "$DEFAULT_BRANCH"
+            if [ "$(git rev-parse "origin/${DEFAULT_BRANCH}")" != "$(git rev-parse HEAD^1)" ]; then
+              PUSH_REJECTED=moved
+              echo "::warning::${DEFAULT_BRANCH} moved while this merge was being prepared; opening a pull request instead."
+            else
+              PUSH_REJECTED=refused
+              echo "::warning::Push to ${DEFAULT_BRANCH} was refused (branch protection or token permissions); opening a pull request instead."
+            fi
           fi
 
           BRANCH="feature-$(date -u +%Y-%m-%d-%H%M)"
@@ -329,7 +342,7 @@ jobs:
             git checkout -b "$BRANCH"
             git push origin "$BRANCH"
             {
-              echo "Automatic merge of upstream/${UPSTREAM_BRANCH} hit conflicts. The merge commit on this branch contains the conflict markers; resolve them in a follow-up commit on this branch, then merge. Validation fails until the markers are gone."
+              echo "Automatic merge of upstream/${UPSTREAM_BRANCH} hit conflicts. The merge commit on this branch contains the conflict markers. Resolve them in a follow-up commit on this branch, then mark the pull request ready for review and merge it. It is a draft until then, so it cannot be merged by mistake."
               echo
               echo "Files with conflicts:"
               sed 's/^/- /' /tmp/conflicts.txt
@@ -342,14 +355,17 @@ jobs:
             git push origin "$BRANCH"
             cp /tmp/pointers.md /tmp/pr-body.md
             RESULT=pr-opened
-            if [ "$PUSH_REJECTED" = true ]; then
+            if [ "$PUSH_REJECTED" = moved ]; then
               printf '\n%s moved while this merge was being prepared, so it is offered for review instead of being pushed.\n' "$DEFAULT_BRANCH" >> /tmp/pr-body.md
+            elif [ "$PUSH_REJECTED" = refused ]; then
+              printf '\nThe push to %s was refused, so this merge is offered for review instead.\n' "$DEFAULT_BRANCH" >> /tmp/pr-body.md
             elif [ "$DIRECT_PUSH" = "true" ] && [ "$PIN_ONLY" != "true" ]; then
               RESULT=not-pin-only-pr-opened
               printf '\nThis merge changes more than the %s pin, so it is not pushed automatically and needs a review.\n' "$DIRECT_PUSH_KEY" >> /tmp/pr-body.md
             fi
           fi
-          PR_URL="$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" --title "$SUBJECT" --body-file /tmp/pr-body.md)"
+          DRAFT=(); [ "$CONFLICT" = "true" ] && DRAFT=(--draft)
+          PR_URL="$(gh pr create "${DRAFT[@]}" --base "$DEFAULT_BRANCH" --head "$BRANCH" --title "$SUBJECT" --body-file /tmp/pr-body.md)"
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           echo "result=$RESULT" >> "$GITHUB_OUTPUT"
           echo "Opened ${PR_URL} (${RESULT})." | tee -a "$GITHUB_STEP_SUMMARY"

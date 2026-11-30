@@ -170,13 +170,8 @@ jobs:
           if [ -z "$CURRENT" ]; then
             decide no-current "${PIN_KEY} is not set in ${PIN_FILE}; the first value must be set by a person."; exit 0
           fi
-          if lte "$VERSION" "$CURRENT"; then
-            decide already-current "${PIN_KEY} is already ${CURRENT}; nothing to do."; exit 0
-          fi
-          if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$VERSION"; then
-            decide below-floor "${VERSION} is older than ${FLOOR_KEY} ${FLOOR}; a content pin may not lag the module pin."; exit 0
-          fi
-
+          # Done before the already-current test so a stale PR is cleared even
+          # when the version it carried has since landed by hand.
           # Existing open bot PR: leave it alone (one at a time) unless it has
           # gone stale: conflicting with the default branch (a person's bump
           # landed meanwhile) or no longer newer than the current pin. A stale
@@ -197,6 +192,13 @@ jobs:
             else
               decide pr-open "A bump PR is already open: ${OPEN_PR}. It is left untouched; this version is picked up after it merges."; exit 0
             fi
+          fi
+
+          if lte "$VERSION" "$CURRENT"; then
+            decide already-current "${PIN_KEY} is already ${CURRENT}; nothing to do."; exit 0
+          fi
+          if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$VERSION"; then
+            decide below-floor "${VERSION} is older than ${FLOOR_KEY} ${FLOOR}; a content pin may not lag the module pin."; exit 0
           fi
 
           # Content-only check on the MIRROR: it holds exactly what the caller
@@ -289,7 +291,8 @@ jobs:
           {
             echo "## Summary"
             echo
-            echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; it merges when the required checks pass."
+            if [ "$AUTO_MERGE" = "true" ]; then HOW="it merges by itself when the required checks pass"; else HOW="a person merges it once the required checks pass"; fi
+            echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; ${HOW}."
             echo
             echo "## Pointers"
             echo

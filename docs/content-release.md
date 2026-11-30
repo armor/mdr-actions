@@ -46,8 +46,9 @@ pull request for review.
   files and says so.
 - A template or terragrunt change on staging: it crosses to customer in the bot's merge, but
   as a pull request that a person reviews and merges.
-- A merge conflict on customer: the bot opens a pull request whose merge commit contains the
-  conflict markers. Resolve them on that branch and merge.
+- A merge conflict on customer: the bot opens a draft pull request whose merge commit contains
+  the conflict markers. Resolve them on that branch, mark the pull request ready, and merge.
+  A draft cannot be merged by mistake.
 - The first value of a pin: the bot never sets a key that is absent.
 
 ## Merge order for the first rollout
