@@ -257,17 +257,17 @@ jobs:
           fi
           if [ -n "$CONFLICTS" ]; then
             # Commit the merge WITH the conflict markers, excluded paths already
-            # handled, and hand it to a person as a PR. The repo's pre-commit
-            # check fails on the markers, so the PR cannot merge until they are
-            # resolved on the branch. Pushing upstream's tip instead would let a
-            # plain merge of the PR carry the excluded paths over.
+            # handled, and hand it to a person as a DRAFT PR, which GitHub will
+            # not merge until a person marks it ready. Pushing upstream's tip
+            # instead would let a plain merge of the PR carry the excluded paths
+            # over.
             echo "conflict=true" >> "$GITHUB_OUTPUT"
             echo "::warning::Merge conflicts; committing them for a person to resolve in a pull request."
             printf 'Conflicts:\n~~~\n%s\n~~~\n' "$CONFLICTS" | tee -a "$GITHUB_STEP_SUMMARY"
             printf '%s\n' "$CONFLICTS" > /tmp/conflicts.txt
-            # A modify/delete conflict leaves a file with no markers in it, so
-            # nothing would stop the PR from merging. Wrap such files in markers
-            # so the same pre-commit check blocks them until a person decides.
+            # A modify/delete conflict leaves a file with no markers in it. Wrap
+            # such files in markers so the person resolving the draft sees which
+            # side deleted it, the same way as any other conflict.
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               stages="$(git ls-files -u -- "$file" | awk '{print $3}' | sort -u)"
