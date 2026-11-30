@@ -234,6 +234,9 @@ jobs:
           # upstream added there.
           while IFS= read -r excluded; do
             [ -z "$excluded" ] && continue
+            case "$excluded" in
+              /*|.|..|*/..|../*|*/../*) echo "::error::Refusing exclude_paths entry '${excluded}'."; exit 1 ;;
+            esac
             git rm -r -q --cached --ignore-unmatch -- "$excluded"
             rm -rf -- "$excluded"
             if git cat-file -e "HEAD:${excluded}" 2>/dev/null; then
@@ -260,6 +263,22 @@ jobs:
             echo "::warning::Merge conflicts; committing them for a person to resolve in a pull request."
             printf 'Conflicts:\n~~~\n%s\n~~~\n' "$CONFLICTS" | tee -a "$GITHUB_STEP_SUMMARY"
             printf '%s\n' "$CONFLICTS" > /tmp/conflicts.txt
+            # A modify/delete conflict leaves a file with no markers in it, so
+            # nothing would stop the PR from merging. Wrap such files in markers
+            # so the same pre-commit check blocks them until a person decides.
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              stages="$(git ls-files -u -- "$file" | awk '{print $3}' | sort -u | tr '\n' ' ')"
+              case " $stages " in
+                *" 2 "*" 3 "*) ;;  # both sides present: git already wrote markers
+                *" 3 "*)  # deleted here, modified upstream: upstream's copy is in the tree
+                  { echo "<<<<<<< HEAD (deleted in this repository)"; echo "======="; cat "$file"; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (modified)"; } > "${file}.merge-tmp"
+                  mv "${file}.merge-tmp" "$file" ;;
+                *" 2 "*)  # modified here, deleted upstream: our copy is in the tree
+                  { echo "<<<<<<< HEAD (modified in this repository)"; cat "$file"; echo "======="; echo ">>>>>>> upstream/${UPSTREAM_BRANCH} (deleted)"; } > "${file}.merge-tmp"
+                  mv "${file}.merge-tmp" "$file" ;;
+              esac
+            done <<< "$CONFLICTS"
             git add -A
             git commit --no-verify -m "$SUBJECT"
             exit 0
