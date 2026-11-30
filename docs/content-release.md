@@ -48,6 +48,13 @@ pull request for review.
   conflict markers. Resolve them on that branch and merge.
 - The first value of a pin: the bot never sets a key that is absent.
 
+## Merge order for the first rollout
+
+`mdr-actions` first, merged with a merge commit so its `(feat)` commit headers release
+`v3.2.0`; then the live-staging and live-customer pull requests, which reference that tag;
+then the modules pull request, whose import callers reference it too. Confirm the tag
+contains the import fix before the modules merge.
+
 ## The switches
 
 | Where | Setting | Off (default) | On |

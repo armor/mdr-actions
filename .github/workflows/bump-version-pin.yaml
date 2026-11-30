@@ -184,6 +184,12 @@ jobs:
           read -r OPEN_PR OPEN_NUM MERGEABLE OPEN_TITLE < <(gh pr list --state open --head "$BRANCH_NAME" --json url,number,mergeable,title \
             --jq '.[0] | "\(.url) \(.number) \(.mergeable) \(.title)"' 2>/dev/null || true) || true
           if [ -n "$OPEN_PR" ] && [ "$OPEN_PR" != "null" ]; then
+            # GitHub computes mergeability lazily; give it a moment after a push.
+            for _ in 1 2 3 4 5 6; do
+              [ "$MERGEABLE" = "UNKNOWN" ] || break
+              sleep 10
+              MERGEABLE="$(gh pr view "$OPEN_NUM" --json mergeable --jq .mergeable 2>/dev/null || echo UNKNOWN)"
+            done
             OPEN_VERSION="$(printf '%s' "$OPEN_TITLE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
             if [ "$MERGEABLE" = "CONFLICTING" ] || { [ -n "$OPEN_VERSION" ] && lte "$OPEN_VERSION" "$CURRENT"; }; then
               gh pr close "$OPEN_NUM" --comment "Closed: this bump is stale (${MERGEABLE}, ${PIN_KEY} is now ${CURRENT}). A fresh bump follows if a newer content-only release is available."
@@ -204,15 +210,19 @@ jobs:
           BASE="$CURRENT"
           if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$CURRENT"; then BASE="$FLOOR"; fi
           RANGE="${BASE}..${VERSION}"
-          for tag in "$BASE" "$VERSION"; do
+          echo "scope_base=$BASE" >> "$GITHUB_OUTPUT"
+          for tag in "$CURRENT" "$BASE" "$VERSION"; do
             if ! git -C /tmp/mirror rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
               decide no-base-tag "${tag} is not a tag in ${MIRROR_REPOSITORY}, so the range cannot be checked. A person must set ${PIN_FILE} to versions that exist there."; exit 0
             fi
           done
+          # What the bump deploys is everything since the current pin; what must
+          # be content-only is only the part the floor key does not already deploy.
+          git -C /tmp/mirror diff --name-only --no-renames "${CURRENT}..${VERSION}" > /tmp/all-files.txt
           git -C /tmp/mirror diff --name-only --no-renames "$RANGE" > /tmp/changed-files.txt
-          echo "$(wc -l < /tmp/changed-files.txt | tr -d ' ') files changed in ${MIRROR_REPOSITORY} ${RANGE}"
-          if [ ! -s /tmp/changed-files.txt ]; then
-            decide no-content-change "${MIRROR_REPOSITORY} ${RANGE} changes no files; nothing to promote."; exit 0
+          echo "$(wc -l < /tmp/all-files.txt | tr -d ' ') files changed in ${MIRROR_REPOSITORY} ${CURRENT}..${VERSION}, $(wc -l < /tmp/changed-files.txt | tr -d ' ') of them after ${BASE}"
+          if [ ! -s /tmp/all-files.txt ]; then
+            decide no-content-change "${MIRROR_REPOSITORY} ${CURRENT}..${VERSION} changes no files; nothing to promote."; exit 0
           fi
 
           : > /tmp/outside.txt
@@ -273,6 +283,7 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
           CURRENT: ${{ steps.decide.outputs.current_version }}
           FLOOR: ${{ steps.decide.outputs.floor_version }}
+          SCOPE_BASE: ${{ steps.decide.outputs.scope_base }}
           AUTO_MERGE: ${{ inputs.auto_merge }}
         run: |
           RANGE="${CURRENT}...${VERSION}"
@@ -284,7 +295,11 @@ jobs:
           {
             echo "## Summary"
             echo
-            echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; it merges when the required checks pass."
+            if [ "$SCOPE_BASE" = "$CURRENT" ]; then
+              echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; it merges when the required checks pass."
+            else
+              echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}). \`${FLOOR_KEY}\` is already ${FLOOR}, so everything up to it is deployed and reviewed; the part after it (${SCOPE_BASE} → ${VERSION}) changes nothing outside the content paths. Opened automatically; it merges when the required checks pass."
+            fi
             echo
             echo "## Pointers"
             echo

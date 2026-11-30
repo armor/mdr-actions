@@ -163,7 +163,7 @@ jobs:
             case "$entry" in
               .|..|*/*) echo "::error::Refusing to replace unexpected asset entry '$entry'"; exit 1 ;;
             esac
-            if ! printf '%s\n' "$OWNED_DIRECTORIES" | grep -qx "$entry"; then
+            if ! printf '%s\n' "$OWNED_DIRECTORIES" | grep -Fqx "$entry"; then
               echo "::error::Asset contains directory '$entry', which is not in owned_directories; refusing to import."; exit 1
             fi
             echo "Replacing ${DESTINATION}${entry}/"

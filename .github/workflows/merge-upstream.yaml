@@ -218,8 +218,16 @@ jobs:
           git merge --no-ff --no-commit "upstream/${UPSTREAM_BRANCH}"
           MERGE_STATUS=$?
           set -e
+          # Conflicts as git reported them, before excluded paths are settled:
+          # a non-zero merge with none of these is a real failure, not a conflict.
+          RAW_CONFLICTS="$(git diff --name-only --diff-filter=U)"
+          if [ "$MERGE_STATUS" -ne 0 ] && [ -z "$RAW_CONFLICTS" ]; then
+            echo "::error::git merge failed for a reason other than content conflicts (status ${MERGE_STATUS}); see the log above."
+            exit 1
+          fi
 
           # Excluded paths are always ours: restore what we have, drop what we do not.
+          # This also settles any conflict inside an excluded path in our favour.
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             if git cat-file -e "HEAD:${path}" 2>/dev/null; then
@@ -231,19 +239,16 @@ jobs:
             fi
           done <<< "$EXCLUDE_PATHS"
 
+          # Conflicts that remain after the excluded paths were settled.
           CONFLICTS="$(git diff --name-only --diff-filter=U)"
-          if [ "$MERGE_STATUS" -ne 0 ] && [ -z "$CONFLICTS" ]; then
-            echo "::error::git merge failed for a reason other than content conflicts (status ${MERGE_STATUS}); see the log above."
-            exit 1
-          fi
-          if git diff --cached --quiet HEAD; then
+          if [ -z "$CONFLICTS" ] && git diff --cached --quiet HEAD; then
             # Everything upstream changed was in exclude_paths.
             git merge --abort 2>/dev/null || git reset -q --hard HEAD
             { echo "conflict=false"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
             echo "Every upstream change is in an excluded path; nothing to merge this time." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [ "$MERGE_STATUS" -ne 0 ] && [ -n "$CONFLICTS" ]; then
+          if [ -n "$CONFLICTS" ]; then
             # Commit the merge WITH the conflict markers, excluded paths already
             # handled, and hand it to a person as a PR. The repo's pre-commit
             # check fails on the markers, so the PR cannot merge until they are
