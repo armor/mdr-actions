@@ -5,8 +5,8 @@ name: Merge Upstream
 # subject "Infrastructure-modules version <global_ref> & content
 # <xdr-content>" and no body (the subject is what the caller's release
 # notes are generated from), then either push the merge to the default
-# branch directly or open a pull request whose body carries debugging
-# pointers only.
+# branch directly or open a pull request whose body names the versions
+# and the run only (the caller's repository may be visible to its customer).
 #
 # Two guards:
 # - direct_push applies only when the merge changes nothing but the
@@ -39,11 +39,6 @@ on:
         required: false
         type: string
         default: azure/.template/versions.json
-      modules_repository:
-        description: Repository whose compare link between the old and new xdr-content pins goes in the PR body.
-        required: false
-        type: string
-        default: armor/mdr-infrastructure-modules
       exclude_paths:
         description: Newline-separated paths kept as-is in the caller; never taken from upstream.
         required: false
@@ -93,7 +88,6 @@ jobs:
       UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
       DEFAULT_BRANCH: ${{ inputs.default_branch }}
       PIN_FILE: ${{ inputs.pin_file }}
-      MODULES_REPOSITORY: ${{ inputs.modules_repository }}
       EXCLUDE_PATHS: ${{ inputs.exclude_paths }}
       DIRECT_PUSH: ${{ inputs.direct_push }}
       DIRECT_PUSH_KEY: ${{ inputs.direct_push_key }}
@@ -177,18 +171,19 @@ jobs:
         run: |
           SUBJECT="Infrastructure-modules version ${NEW_GLOBAL_REF} & content ${NEW_XDR_CONTENT}"
           echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
-          # Pointers for a PR body, used only when a person has to look: the
-          # upstream range, the content range and this run. No prose; the
-          # commit itself carries the subject only.
+          # PR body, used only when a person has to look. The caller's repository
+          # may be visible to its customer, so this names versions and this
+          # run only; it links to nothing outside the caller's repository.
           {
-            echo "- Upstream: https://github.com/${UPSTREAM_REPOSITORY}/compare/$(git rev-parse --short HEAD)...$(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+            echo "Release Notes:"
             if [ -n "$OLD_XDR_CONTENT" ] && [ "$OLD_XDR_CONTENT" != "$NEW_XDR_CONTENT" ]; then
-              echo "- Content ${OLD_XDR_CONTENT} → ${NEW_XDR_CONTENT}: https://github.com/${MODULES_REPOSITORY}/compare/${OLD_XDR_CONTENT}...${NEW_XDR_CONTENT}"
+              echo "- Content ${OLD_XDR_CONTENT} to ${NEW_XDR_CONTENT}"
             fi
             if [ "$OLD_GLOBAL_REF" != "$NEW_GLOBAL_REF" ]; then
-              echo "- Modules ${OLD_GLOBAL_REF} → ${NEW_GLOBAL_REF}: https://github.com/${MODULES_REPOSITORY}/compare/${OLD_GLOBAL_REF}...${NEW_GLOBAL_REF}"
+              echo "- Infrastructure modules ${OLD_GLOBAL_REF} to ${NEW_GLOBAL_REF}"
             fi
-            echo "- Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > /tmp/pointers.md
           cat /tmp/pointers.md
 
@@ -267,7 +262,7 @@ jobs:
         run: |
           if [ "$CONFLICT" != "true" ] && [ "$DIRECT_PUSH" = "true" ] && [ "$PIN_ONLY" = "true" ]; then
             git push origin "HEAD:${DEFAULT_BRANCH}" \
-              || { echo "::error::Push to ${DEFAULT_BRANCH} rejected. Does the bot bypass the PR requirement, and has ${DEFAULT_BRANCH} moved? The next run re-merges."; exit 1; }
+              || { echo "::error::Push to ${DEFAULT_BRANCH} was rejected. The next run merges again."; exit 1; }
             echo "result=merged" >> "$GITHUB_OUTPUT"
             echo "Pushed '${SUBJECT}' to ${DEFAULT_BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
