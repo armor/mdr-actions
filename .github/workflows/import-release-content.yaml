@@ -1,8 +1,8 @@
 name: Import Release Content
 
-# Reusable content import: download a library release asset, strict-validate
-# every YAML file it adds or changes, and commit it with a version pointer
-# and changelog. The caller owns the triggers (repository_dispatch /
+# Reusable content import: download a library release asset, replace the
+# directories it carries, strict-validate every YAML file it adds or
+# changes, and commit it with a version pointer and changelog. The caller owns the triggers (repository_dispatch /
 # workflow_dispatch), concurrency group, and passes the requested version
 # through (empty = latest release).
 #
@@ -32,6 +32,16 @@ on:
         required: false
         type: string
         default: content.tar.gz
+      owned_directories:
+        description: Newline-separated top-level directories (under destination) a release asset may replace. Any other directory in the asset fails the import.
+        required: false
+        type: string
+        default: |
+          rules
+          packs
+          threat-hunting
+          parsers
+          schemas
       version:
         description: Release version to import; empty resolves to the latest release.
         required: false
@@ -69,6 +79,7 @@ jobs:
     name: Import ${{ inputs.content_name }}
     runs-on: ubuntu-latest
     env:
+      OWNED_DIRECTORIES: ${{ inputs.owned_directories }}
       SOURCE_REPOSITORY: ${{ inputs.source_repository }}
       CONTENT_NAME: ${{ inputs.content_name }}
       DESTINATION: ${{ inputs.destination }}
@@ -136,17 +147,37 @@ jobs:
       - name: Clean and extract content
         if: steps.release.outputs.skip != 'true'
         run: |
+          TARBALL="/tmp/${CONTENT_NAME}-release/${ARTIFACT_PATTERN}"
+
           # Clean untracked files in destination (matches AzDO git clean -ffd behavior)
           git clean -ffd -- "$DESTINATION"
 
-          # Extract into the destination (overwriting existing files)
-          tar xzf "/tmp/${CONTENT_NAME}-release/${ARTIFACT_PATTERN}" -C "$DESTINATION"
+          # Replace every top-level directory the asset carries. Extracting
+          # over tracked files never deletes, so a file retired upstream
+          # would otherwise keep deploying until removed by hand (TRU-390).
+          # Only directories the asset itself contains are touched, and only
+          # those in owned_directories: content maintained by hand (playbooks,
+          # workbooks, watchlists, ...) can never be replaced by an asset.
+          tar tzf "$TARBALL" | sed -e 's#^\./##' | awk -F/ 'NF > 1 { print $1 }' | sort -u | while IFS= read -r entry; do
+            [ -z "$entry" ] && continue
+            case "$entry" in
+              .|..|*/*) echo "::error::Refusing to replace unexpected asset entry '$entry'"; exit 1 ;;
+            esac
+            if ! printf '%s\n' "$OWNED_DIRECTORIES" | grep -Fqx "$entry"; then
+              echo "::error::Asset contains directory '$entry', which is not in owned_directories; refusing to import."; exit 1
+            fi
+            echo "Replacing ${DESTINATION}${entry}/"
+            rm -rf "${DESTINATION:?}${entry}"
+          done
+
+          # Extract into the destination
+          tar xzf "$TARBALL" -C "$DESTINATION"
 
       - name: Validate imported content
         if: steps.release.outputs.skip != 'true'
         run: |
           {
-            git diff --name-only -- "$DESTINATION"
+            git diff --name-only --diff-filter=d -- "$DESTINATION"
             git ls-files --others --exclude-standard -- "$DESTINATION"
           } | grep -E '\.ya?ml$' | sort -u > /tmp/changed-yaml.txt || true
           if [ ! -s /tmp/changed-yaml.txt ]; then

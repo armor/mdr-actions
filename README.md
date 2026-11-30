@@ -14,6 +14,10 @@ Reusable GitHub workflows shared by Quantum repositories.
 | `import-release-content.yaml` | Import a release asset: download, validate everything it adds or changes, update the version pointer and changelog, commit. |
 | `copy-source-to-repo.yaml` | Sync the paths in a path-list file into a mirror repository and tag the version. |
 | `repository-dispatch.yaml` | Send a version-carrying `repository_dispatch` event to a downstream repository. |
+| `bump-version-pin.yaml` | Promote a content-only release: bump a pin key in the caller's versions file on a bot branch, open a PR whose body is a summary plus pointers, optionally enable auto-merge. One open bump PR at a time; a stale one is closed and replaced. |
+| `merge-upstream.yaml` | Merge an upstream repository's default branch into the caller's with the standard release subject; push directly (pin-only merges) or open a PR; excluded paths stay as-is; conflicts fall back to a PR; an untouched bot PR is superseded. |
+
+How the content release chain uses the last three, what is automatic and when a person still acts: [docs/content-release.md](docs/content-release.md).
 
 Single-consumer automation deliberately stays in its own repository —
 centralizing a one-off adds indirection without reuse.
