@@ -63,7 +63,7 @@ modules pull request, whose import callers reference it too.
 | Where | Setting | Off (default) | On |
 |---|---|---|---|
 | staging | repository variable `AUTO_PROMOTE` | the bot's bump PR waits for a person to merge | auto-merge once Validation, regression and `bump-guard` pass; needs `armorsa` on the bypass list of the pull-request rule and auto-merge allowed on the repository |
-| customer | repository variable `AUTO_PROMOTE` | every merge opens a pull request | a pin-only merge is pushed to `master`; anything else still opens a pull request |
+| customer | repository variable `AUTO_PROMOTE` | every merge opens a pull request | a pin-only merge is pushed to `master`; anything else still opens a pull request. The push relies on `armorsa` being exempt from the pull-request rule: it is, as a repository admin today; if that role is ever dropped, add it to the rule's bypass list |
 
 Off is not "do nothing": the bot still runs and opens the pull request. To stop it entirely,
 disable the workflow on the repository's Actions page.

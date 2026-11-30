@@ -176,8 +176,11 @@ jobs:
           # gone stale: conflicting with the default branch (a person's bump
           # landed meanwhile) or no longer newer than the current pin. A stale
           # one is closed here so it cannot block promotion indefinitely.
-          read -r OPEN_PR OPEN_NUM MERGEABLE OPEN_TITLE < <(gh pr list --state open --head "$BRANCH_NAME" --json url,number,mergeable,title \
-            --jq '.[0] | "\(.url) \(.number) \(.mergeable) \(.title)"' 2>/dev/null || true) || true
+          # A failed lookup must not read as "no PR open": that would force-push
+          # over an in-flight bump PR.
+          OPEN_JSON="$(gh pr list --state open --head "$BRANCH_NAME" --json url,number,mergeable,title)" \
+            || { echo "::error::Could not list open pull requests on ${BRANCH_NAME}; not touching the branch."; exit 1; }
+          read -r OPEN_PR OPEN_NUM MERGEABLE OPEN_TITLE < <(printf '%s' "$OPEN_JSON" | jq -r '.[0] | "\(.url) \(.number) \(.mergeable) \(.title)"') || true
           if [ -n "$OPEN_PR" ] && [ "$OPEN_PR" != "null" ]; then
             # GitHub computes mergeability lazily; give it a moment after a push.
             for _ in 1 2 3 4 5 6; do
@@ -187,7 +190,8 @@ jobs:
             done
             OPEN_VERSION="$(printf '%s' "$OPEN_TITLE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
             if [ "$MERGEABLE" = "CONFLICTING" ] || { [ -n "$OPEN_VERSION" ] && lte "$OPEN_VERSION" "$CURRENT"; }; then
-              gh pr close "$OPEN_NUM" --comment "Closed: this bump is stale (${MERGEABLE}, ${PIN_KEY} is now ${CURRENT}). A fresh bump follows if a newer content-only release is available."
+              if [ "$MERGEABLE" = "CONFLICTING" ]; then WHY="it conflicts with ${DEFAULT_BRANCH}"; else WHY="${PIN_KEY} is already ${CURRENT}"; fi
+              gh pr close "$OPEN_NUM" --comment "Closed: this bump is stale (${WHY}). A fresh bump follows if a newer content-only release is available."
               echo "Closed stale bump PR ${OPEN_PR}." | tee -a "$GITHUB_STEP_SUMMARY"
             else
               decide pr-open "A bump PR is already open: ${OPEN_PR}. It is left untouched; this version is picked up after it merges."; exit 0

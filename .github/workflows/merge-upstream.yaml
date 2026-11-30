@@ -153,7 +153,9 @@ jobs:
           #   after it merges.
           BOT_LOGIN="$(gh api user --jq .login)"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          for PR in $(gh pr list --state open --search 'in:title "Infrastructure-modules version"' --json number --jq '.[].number'); do
+          OPEN_PRS="$(gh pr list --state open --search 'in:title "Infrastructure-modules version"' --json number --jq '.[].number')" \
+            || { echo "::error::Could not list open pull requests; stopping rather than risk a second sync pull request."; exit 1; }
+          for PR in $OPEN_PRS; do
             read -r AUTHOR HEAD_SHA REVIEWS < <(gh pr view "$PR" --json author,headRefOid,reviews \
               --jq '"\(.author.login) \(.headRefOid) \(.reviews | length)"') || true
             git fetch --quiet origin "pull/${PR}/head"
@@ -202,7 +204,7 @@ jobs:
             if [ -n "$OLD_XDR_CONTENT" ] && [ "$OLD_XDR_CONTENT" != "$NEW_XDR_CONTENT" ]; then
               echo "- Content ${OLD_XDR_CONTENT} to ${NEW_XDR_CONTENT}"
             fi
-            if [ "$OLD_GLOBAL_REF" != "$NEW_GLOBAL_REF" ]; then
+            if [ -n "$OLD_GLOBAL_REF" ] && [ -n "$NEW_GLOBAL_REF" ] && [ "$OLD_GLOBAL_REF" != "$NEW_GLOBAL_REF" ]; then
               echo "- Infrastructure modules ${OLD_GLOBAL_REF} to ${NEW_GLOBAL_REF}"
             fi
             echo
