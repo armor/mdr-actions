@@ -5,7 +5,7 @@ what happens by itself, and when a person still has to act.
 
 ## The chain
 
-1. A pull request merges to `master` in `siem-rule-library`, `siem-kql-parser-library`
+1. A pull request merges to `master` in `siem-rule-library`, `mdr-kql-parsers`
    or `siem-schema-library`. The library's CI releases it and tells
    `mdr-infrastructure-modules`.
 2. `mdr-infrastructure-modules` imports the latest release of every library, validates
@@ -38,8 +38,10 @@ pull request for review.
 
 ## When a person still acts
 
-- A modules release that is not content-only: open the `global_ref` bump on staging by hand
-  and sync customer as before.
+- A modules release that is not content-only: open the `global_ref` and `xdr-content` bump on
+  staging by hand, as before. Moving only `global_ref` is fine too: the bot's scope test starts
+  at the higher of the two pins, so the module change you reviewed does not block later
+  content releases.
 - A template or terragrunt change on staging: it crosses to customer in the bot's merge, but
   as a pull request that a person reviews and merges.
 - A merge conflict on customer: the bot opens a pull request whose merge commit contains the
@@ -71,7 +73,9 @@ and the merge keeps customer's copy of each.
 
 ## Reading a run
 
-Every stop is a green run with the reason in its summary: `already-current`,
-`below-floor`, `pr-open`, `not-content-only`, `up-to-date`. A red run means something
-failed, most often a tag missing on the mirror or a push rejected because `master` moved;
-the next run retries.
+Every stop is a green run with the reason in its summary. On staging: `already-current`,
+`below-floor`, `pr-open`, `not-content-only`, `no-content-change`, `no-base-tag`,
+`no-current`. On customer: `up-to-date`, and the four outcomes `merged`, `pr-opened`,
+`not-pin-only-pr-opened`, `conflict-pr-opened`. A red run means something failed, for
+example a release tag missing on the mirror; the next dispatch or a manual run retries. A
+direct push that is rejected because `master` moved is offered as a pull request instead.

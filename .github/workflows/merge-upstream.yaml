@@ -3,8 +3,8 @@ name: Merge Upstream
 # Reusable downstream-sync step (TRU-390): merge the upstream repository's
 # default branch into the caller's, with the standard release commit
 # subject "Infrastructure-modules version <global_ref> & content
-# <xdr-content>" and no body (the subject is what the caller's release
-# notes are generated from), then either push the merge to the default
+# <xdr-content>" and no body (the caller's release notes list the merged-in
+# commits; the merge subject itself is not shown), then either push the merge to the default
 # branch directly or open a pull request whose body names the versions
 # and the run only (the caller's repository may be visible to its customer).
 #
@@ -49,6 +49,11 @@ on:
         required: false
         type: boolean
         default: false
+      floor_key:
+        description: Key in pin_file for the module version (first half of the release subject).
+        required: false
+        type: string
+        default: global_ref
       direct_push_key:
         description: The only key in pin_file a merge may change to qualify for direct push.
         required: false
@@ -91,8 +96,12 @@ jobs:
       EXCLUDE_PATHS: ${{ inputs.exclude_paths }}
       DIRECT_PUSH: ${{ inputs.direct_push }}
       DIRECT_PUSH_KEY: ${{ inputs.direct_push_key }}
+      FLOOR_KEY: ${{ inputs.floor_key }}
       COMMITTER_NAME: ${{ inputs.committer_name }}
       GH_TOKEN: ${{ secrets.GIT_TOKEN_BASIC }}
+      # A git remote named "upstream" is added below, and gh would otherwise
+      # resolve it as the base repository for every pr command.
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -129,35 +138,47 @@ jobs:
             echo "Already contains upstream/${UPSTREAM_BRANCH}; nothing to merge." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # One sync PR at a time. A sync PR this bot opened that nobody has
-          # touched (still its single merge commit, no reviews) is superseded:
-          # closed with a pointer to this run, branch deleted, and this run opens
-          # a fresh one from the upstream tip, which contains everything the old
-          # one did. A sync PR a person opened, pushed to (conflict resolution)
-          # or reviewed is left alone; the next upstream push re-runs this after
-          # it merges.
+          # One sync PR at a time. For an open sync PR:
+          # - if its head already contains the upstream tip, there is nothing new
+          #   to offer; stop and let it be merged.
+          # - if this bot opened it and nobody has touched it (the head is the
+          #   bot's merge commit and the only commit unique to the branch, and
+          #   there are no reviews), it is superseded: closed with a pointer to
+          #   this run, branch deleted, and this run opens a fresh one from the
+          #   upstream tip, which contains everything the old one did.
+          # - otherwise (a person opened it, pushed to it, or reviewed it) it is
+          #   left alone and this run stops; the next upstream push re-runs this
+          #   after it merges.
           BOT_LOGIN="$(gh api user --jq .login)"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           for PR in $(gh pr list --state open --search 'in:title "Infrastructure-modules version"' --json number --jq '.[].number'); do
-            read -r AUTHOR COMMITS REVIEWS < <(gh pr view "$PR" --json author,commits,reviews \
-              --jq '"\(.author.login) \(.commits | length) \(.reviews | length)"')
-            if [ "$AUTHOR" = "$BOT_LOGIN" ] && [ "$COMMITS" = "1" ] && [ "$REVIEWS" = "0" ]; then
+            read -r AUTHOR HEAD_SHA REVIEWS < <(gh pr view "$PR" --json author,headRefOid,reviews \
+              --jq '"\(.author.login) \(.headRefOid) \(.reviews | length)"') || true
+            git fetch --quiet origin "pull/${PR}/head"
+            if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" "$HEAD_SHA"; then
+              { echo "up_to_date=true"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
+              echo "Sync PR #${PR} already contains upstream/${UPSTREAM_BRANCH}; waiting for it to be merged or closed." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            UNIQUE="$(git rev-list --count "$HEAD_SHA" "^HEAD" "^upstream/${UPSTREAM_BRANCH}")"
+            HEAD_COMMITTER="$(git log -1 --format=%cn "$HEAD_SHA")"
+            if [ "$AUTHOR" = "$BOT_LOGIN" ] && [ "$UNIQUE" = "1" ] && [ "$HEAD_COMMITTER" = "$COMMITTER_NAME" ] && [ "$REVIEWS" = "0" ]; then
               gh pr close "$PR" --delete-branch \
                 --comment "Superseded: upstream/${UPSTREAM_BRANCH} moved on before this was merged. A fresh sync PR follows from ${RUN_URL}."
               echo "Closed untouched sync PR #${PR}; opening a fresh one." | tee -a "$GITHUB_STEP_SUMMARY"
             else
               { echo "up_to_date=true"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
-              echo "Sync PR #${PR} is open and has been worked on (author ${AUTHOR}, ${COMMITS} commits, ${REVIEWS} reviews). Skipping until it is merged or closed." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Sync PR #${PR} is open and has been worked on; waiting for it to be merged or closed." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           done
           echo "up_to_date=false" >> "$GITHUB_OUTPUT"
           pin() { git show "$1:${PIN_FILE}" | jq -r --arg k "$2" '.[$k] // empty'; }
           {
-            echo "old_global_ref=$(pin HEAD global_ref)"
-            echo "old_xdr_content=$(pin HEAD xdr-content)"
-            echo "new_global_ref=$(pin "upstream/${UPSTREAM_BRANCH}" global_ref)"
-            echo "new_xdr_content=$(pin "upstream/${UPSTREAM_BRANCH}" xdr-content)"
+            echo "old_global_ref=$(pin HEAD "$FLOOR_KEY")"
+            echo "old_xdr_content=$(pin HEAD "$DIRECT_PUSH_KEY")"
+            echo "new_global_ref=$(pin "upstream/${UPSTREAM_BRANCH}" "$FLOOR_KEY")"
+            echo "new_xdr_content=$(pin "upstream/${UPSTREAM_BRANCH}" "$DIRECT_PUSH_KEY")"
           } >> "$GITHUB_OUTPUT"
 
       - name: Compose subject and pointers
@@ -211,11 +232,15 @@ jobs:
           done <<< "$EXCLUDE_PATHS"
 
           CONFLICTS="$(git diff --name-only --diff-filter=U)"
-          if [ -z "$CONFLICTS" ] && git diff --cached --quiet HEAD; then
+          if [ "$MERGE_STATUS" -ne 0 ] && [ -z "$CONFLICTS" ]; then
+            echo "::error::git merge failed for a reason other than content conflicts (status ${MERGE_STATUS}); see the log above."
+            exit 1
+          fi
+          if git diff --cached --quiet HEAD; then
             # Everything upstream changed was in exclude_paths.
             git merge --abort 2>/dev/null || git reset -q --hard HEAD
             { echo "conflict=false"; echo "result=up-to-date"; } >> "$GITHUB_OUTPUT"
-            echo "Upstream changes are all in excluded paths; nothing to merge." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Every upstream change is in an excluded path; nothing to merge this time." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ "$MERGE_STATUS" -ne 0 ] && [ -n "$CONFLICTS" ]; then
@@ -260,12 +285,17 @@ jobs:
           CONFLICT: ${{ steps.merge.outputs.conflict }}
           PIN_ONLY: ${{ steps.merge.outputs.pin_only }}
         run: |
+          PUSH_REJECTED=false
           if [ "$CONFLICT" != "true" ] && [ "$DIRECT_PUSH" = "true" ] && [ "$PIN_ONLY" = "true" ]; then
-            git push origin "HEAD:${DEFAULT_BRANCH}" \
-              || { echo "::error::Push to ${DEFAULT_BRANCH} was rejected. The next run merges again."; exit 1; }
-            echo "result=merged" >> "$GITHUB_OUTPUT"
-            echo "Pushed '${SUBJECT}' to ${DEFAULT_BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            if git push origin "HEAD:${DEFAULT_BRANCH}"; then
+              echo "result=merged" >> "$GITHUB_OUTPUT"
+              echo "Pushed '${SUBJECT}' to ${DEFAULT_BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # The default branch moved while this merge was being made. The merge
+            # is still valid; offer it as a pull request instead of losing it.
+            PUSH_REJECTED=true
+            echo "::warning::Push to ${DEFAULT_BRANCH} was rejected because it moved; opening a pull request instead."
           fi
 
           BRANCH="feature-$(date -u +%Y-%m-%d-%H%M)"
@@ -286,7 +316,9 @@ jobs:
             git push origin "$BRANCH"
             cp /tmp/pointers.md /tmp/pr-body.md
             RESULT=pr-opened
-            if [ "$DIRECT_PUSH" = "true" ] && [ "$PIN_ONLY" != "true" ]; then
+            if [ "$PUSH_REJECTED" = true ]; then
+              printf '\n%s moved while this merge was being prepared, so it is offered for review instead of being pushed.\n' "$DEFAULT_BRANCH" >> /tmp/pr-body.md
+            elif [ "$DIRECT_PUSH" = "true" ] && [ "$PIN_ONLY" != "true" ]; then
               RESULT=not-pin-only-pr-opened
               printf '\nThis merge changes more than the %s pin, so it is not pushed automatically and needs a review.\n' "$DIRECT_PUSH_KEY" >> /tmp/pr-body.md
             fi

@@ -7,9 +7,11 @@ name: Bump Version Pin
 # auto-merge. The diff is taken on the mirror because that is all the caller
 # can deploy; the source repository is only read for its release notes.
 #
-# One PR at a time: if a bot bump PR is already open this run exits
-# without touching it, so an in-flight regression is never restarted and a
-# later release cannot block an earlier one. The caller re-runs this
+# One PR at a time: if a bot bump PR is already open and still mergeable
+# this run exits without touching it, so an in-flight regression is never
+# restarted and a later release cannot block an earlier one. A bot PR that
+# has gone stale (conflicting with the default branch, or no longer newer
+# than the current pin) is closed and replaced. The caller re-runs this
 # workflow on pushes to its default branch, which picks up anything
 # released meanwhile.
 #
@@ -82,7 +84,7 @@ on:
         default: Content
     outputs:
       result:
-        description: promoted | already-current | below-floor | pr-open | not-content-only | no-current
+        description: promoted | already-current | below-floor | pr-open | not-content-only | no-content-change | no-base-tag | no-current
         value: ${{ jobs.bump.outputs.result }}
       version:
         value: ${{ jobs.bump.outputs.version }}
@@ -175,23 +177,43 @@ jobs:
             decide below-floor "${VERSION} is older than ${FLOOR_KEY} ${FLOOR}; a content pin may not lag the module pin."; exit 0
           fi
 
-          # Existing open bot PR: leave it alone (one at a time).
-          OPEN_PR="$(gh pr list --state open --head "$BRANCH_NAME" --json url --jq '.[0].url // empty')"
-          if [ -n "$OPEN_PR" ]; then
-            decide pr-open "A bump PR is already open: ${OPEN_PR}. It is left untouched; this version is picked up after it merges."; exit 0
+          # Existing open bot PR: leave it alone (one at a time) unless it has
+          # gone stale: conflicting with the default branch (a person's bump
+          # landed meanwhile) or no longer newer than the current pin. A stale
+          # one is closed here so it cannot block promotion indefinitely.
+          read -r OPEN_PR OPEN_NUM MERGEABLE OPEN_TITLE < <(gh pr list --state open --head "$BRANCH_NAME" --json url,number,mergeable,title \
+            --jq '.[0] | "\(.url) \(.number) \(.mergeable) \(.title)"' 2>/dev/null || true) || true
+          if [ -n "$OPEN_PR" ] && [ "$OPEN_PR" != "null" ]; then
+            OPEN_VERSION="$(printf '%s' "$OPEN_TITLE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+            if [ "$MERGEABLE" = "CONFLICTING" ] || { [ -n "$OPEN_VERSION" ] && lte "$OPEN_VERSION" "$CURRENT"; }; then
+              gh pr close "$OPEN_NUM" --comment "Closed: this bump is stale (${MERGEABLE}, ${PIN_KEY} is now ${CURRENT}). A fresh bump follows if a newer content-only release is available."
+              echo "Closed stale bump PR ${OPEN_PR}." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              decide pr-open "A bump PR is already open: ${OPEN_PR}. It is left untouched; this version is picked up after it merges."; exit 0
+            fi
           fi
 
           # Content-only check on the MIRROR: it holds exactly what the caller
           # can deploy, so a change the mirror never receives cannot matter here.
           git clone --quiet --filter=blob:none --no-checkout \
             "https://x-access-token:${GH_TOKEN}@github.com/${MIRROR_REPOSITORY}.git" /tmp/mirror
-          RANGE="${CURRENT}..${VERSION}"
-          for tag in "$CURRENT" "$VERSION"; do
-            git -C /tmp/mirror rev-parse -q --verify "refs/tags/${tag}" >/dev/null \
-              || { echo "::error::${tag} is not a tag in ${MIRROR_REPOSITORY}"; exit 1; }
+          # The scope test starts at the higher of the two pins: anything the
+          # floor key already deploys (module changes between the content pin
+          # and the floor) was reviewed when a person moved the floor, so it
+          # must not block content releases after it.
+          BASE="$CURRENT"
+          if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$CURRENT"; then BASE="$FLOOR"; fi
+          RANGE="${BASE}..${VERSION}"
+          for tag in "$BASE" "$VERSION"; do
+            if ! git -C /tmp/mirror rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              decide no-base-tag "${tag} is not a tag in ${MIRROR_REPOSITORY}, so the range cannot be checked. A person must set ${PIN_FILE} to versions that exist there."; exit 0
+            fi
           done
           git -C /tmp/mirror diff --name-only --no-renames "$RANGE" > /tmp/changed-files.txt
           echo "$(wc -l < /tmp/changed-files.txt | tr -d ' ') files changed in ${MIRROR_REPOSITORY} ${RANGE}"
+          if [ ! -s /tmp/changed-files.txt ]; then
+            decide no-content-change "${MIRROR_REPOSITORY} ${RANGE} changes no files; nothing to promote."; exit 0
+          fi
 
           : > /tmp/outside.txt
           while IFS= read -r file; do

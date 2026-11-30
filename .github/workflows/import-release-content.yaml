@@ -32,6 +32,16 @@ on:
         required: false
         type: string
         default: content.tar.gz
+      owned_directories:
+        description: Newline-separated top-level directories (under destination) a release asset may replace. Any other directory in the asset fails the import.
+        required: false
+        type: string
+        default: |
+          rules
+          packs
+          threat-hunting
+          parsers
+          schemas
       version:
         description: Release version to import; empty resolves to the latest release.
         required: false
@@ -69,6 +79,7 @@ jobs:
     name: Import ${{ inputs.content_name }}
     runs-on: ubuntu-latest
     env:
+      OWNED_DIRECTORIES: ${{ inputs.owned_directories }}
       SOURCE_REPOSITORY: ${{ inputs.source_repository }}
       CONTENT_NAME: ${{ inputs.content_name }}
       DESTINATION: ${{ inputs.destination }}
@@ -144,13 +155,17 @@ jobs:
           # Replace every top-level directory the asset carries. Extracting
           # over tracked files never deletes, so a file retired upstream
           # would otherwise keep deploying until removed by hand (TRU-390).
-          # Only directories the asset itself contains are touched; content
-          # maintained by hand in other directories is left alone.
+          # Only directories the asset itself contains are touched, and only
+          # those in owned_directories: content maintained by hand (playbooks,
+          # workbooks, watchlists, ...) can never be replaced by an asset.
           tar tzf "$TARBALL" | sed -e 's#^\./##' | awk -F/ 'NF > 1 { print $1 }' | sort -u | while IFS= read -r entry; do
             [ -z "$entry" ] && continue
             case "$entry" in
               .|..|*/*) echo "::error::Refusing to replace unexpected asset entry '$entry'"; exit 1 ;;
             esac
+            if ! printf '%s\n' "$OWNED_DIRECTORIES" | grep -qx "$entry"; then
+              echo "::error::Asset contains directory '$entry', which is not in owned_directories; refusing to import."; exit 1
+            fi
             echo "Replacing ${DESTINATION}${entry}/"
             rm -rf "${DESTINATION:?}${entry}"
           done
@@ -162,7 +177,7 @@ jobs:
         if: steps.release.outputs.skip != 'true'
         run: |
           {
-            git diff --name-only -- "$DESTINATION"
+            git diff --name-only --diff-filter=d -- "$DESTINATION"
             git ls-files --others --exclude-standard -- "$DESTINATION"
           } | grep -E '\.ya?ml$' | sort -u > /tmp/changed-yaml.txt || true
           if [ ! -s /tmp/changed-yaml.txt ]; then
