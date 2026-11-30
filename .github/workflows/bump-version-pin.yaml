@@ -203,26 +203,21 @@ jobs:
           # can deploy, so a change the mirror never receives cannot matter here.
           git clone --quiet --filter=blob:none --no-checkout \
             "https://x-access-token:${GH_TOKEN}@github.com/${MIRROR_REPOSITORY}.git" /tmp/mirror
-          # The scope test starts at the higher of the two pins: anything the
-          # floor key already deploys (module changes between the content pin
-          # and the floor) was reviewed when a person moved the floor, so it
-          # must not block content releases after it.
-          BASE="$CURRENT"
-          if [ -n "$FLOOR" ] && ! lte "$FLOOR" "$CURRENT"; then BASE="$FLOOR"; fi
-          RANGE="${BASE}..${VERSION}"
-          echo "scope_base=$BASE" >> "$GITHUB_OUTPUT"
-          for tag in "$CURRENT" "$BASE" "$VERSION"; do
+          # The whole range since the current pin is tested: the pin deploys the
+          # entire content module at that ref, so anything in the range that is
+          # outside the content paths (a watchlist, a workbook, the module's own
+          # Terraform) would ship with the bump. The floor key deploys the other
+          # modules, not this one, so it cannot narrow the range.
+          RANGE="${CURRENT}..${VERSION}"
+          for tag in "$CURRENT" "$VERSION"; do
             if ! git -C /tmp/mirror rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
               decide no-base-tag "${tag} is not a tag in ${MIRROR_REPOSITORY}, so the range cannot be checked. A person must set ${PIN_FILE} to versions that exist there."; exit 0
             fi
           done
-          # What the bump deploys is everything since the current pin; what must
-          # be content-only is only the part the floor key does not already deploy.
-          git -C /tmp/mirror diff --name-only --no-renames "${CURRENT}..${VERSION}" > /tmp/all-files.txt
           git -C /tmp/mirror diff --name-only --no-renames "$RANGE" > /tmp/changed-files.txt
-          echo "$(wc -l < /tmp/all-files.txt | tr -d ' ') files changed in ${MIRROR_REPOSITORY} ${CURRENT}..${VERSION}, $(wc -l < /tmp/changed-files.txt | tr -d ' ') of them after ${BASE}"
-          if [ ! -s /tmp/all-files.txt ]; then
-            decide no-content-change "${MIRROR_REPOSITORY} ${CURRENT}..${VERSION} changes no files; nothing to promote."; exit 0
+          echo "$(wc -l < /tmp/changed-files.txt | tr -d ' ') files changed in ${MIRROR_REPOSITORY} ${RANGE}"
+          if [ ! -s /tmp/changed-files.txt ]; then
+            decide no-content-change "${MIRROR_REPOSITORY} ${RANGE} changes no files; nothing to promote."; exit 0
           fi
 
           : > /tmp/outside.txt
@@ -237,7 +232,7 @@ jobs:
           done < /tmp/changed-files.txt
 
           if [ -s /tmp/outside.txt ]; then
-            decide not-content-only "${MIRROR_REPOSITORY} ${RANGE} changes files outside the content paths; a person must open the usual ${FLOOR_KEY} PR." \
+            decide not-content-only "${MIRROR_REPOSITORY} ${RANGE} changes files outside the content paths; a person must open the usual PR that moves ${FLOOR_KEY} and ${PIN_KEY} together. Until ${PIN_KEY} is moved past this release, later releases stop here too." \
               "" '~~~' "$(head -n 50 /tmp/outside.txt)" '~~~'
             echo "::warning::${VERSION} is not content-only; not promoted."
             exit 0
@@ -283,7 +278,6 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
           CURRENT: ${{ steps.decide.outputs.current_version }}
           FLOOR: ${{ steps.decide.outputs.floor_version }}
-          SCOPE_BASE: ${{ steps.decide.outputs.scope_base }}
           AUTO_MERGE: ${{ inputs.auto_merge }}
         run: |
           RANGE="${CURRENT}...${VERSION}"
@@ -295,11 +289,7 @@ jobs:
           {
             echo "## Summary"
             echo
-            if [ "$SCOPE_BASE" = "$CURRENT" ]; then
-              echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; it merges when the required checks pass."
-            else
-              echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}). \`${FLOOR_KEY}\` is already ${FLOOR}, so everything up to it is deployed and reviewed; the part after it (${SCOPE_BASE} → ${VERSION}) changes nothing outside the content paths. Opened automatically; it merges when the required checks pass."
-            fi
+            echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; it merges when the required checks pass."
             echo
             echo "## Pointers"
             echo

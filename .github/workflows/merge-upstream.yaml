@@ -226,16 +226,18 @@ jobs:
             exit 1
           fi
 
-          # Excluded paths are always ours: restore what we have, drop what we do not.
-          # This also settles any conflict inside an excluded path in our favour.
-          while IFS= read -r path; do
-            [ -z "$path" ] && continue
-            if git cat-file -e "HEAD:${path}" 2>/dev/null; then
-              # restore, not checkout: also drops files upstream added under the path
-              git restore --source=HEAD --staged --worktree -- "$path"
-            else
-              git rm -r -q --cached --ignore-unmatch -- "$path"
-              rm -rf -- "$path"
+          # Excluded paths are always ours. For each one: drop every index entry
+          # under it (merged or unmerged; git restore refuses unmerged entries),
+          # clear the worktree under it, then put back exactly what HEAD has.
+          # A path HEAD does not have simply stays absent. This settles any
+          # conflict inside an excluded path in our favour and drops files
+          # upstream added there.
+          while IFS= read -r excluded; do
+            [ -z "$excluded" ] && continue
+            git rm -r -q --cached --ignore-unmatch -- "$excluded"
+            rm -rf -- "$excluded"
+            if git cat-file -e "HEAD:${excluded}" 2>/dev/null; then
+              git checkout -q HEAD -- "$excluded"
             fi
           done <<< "$EXCLUDE_PATHS"
 

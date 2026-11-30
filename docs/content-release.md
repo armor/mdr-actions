@@ -38,10 +38,12 @@ pull request for review.
 
 ## When a person still acts
 
-- A modules release that is not content-only: open the `global_ref` and `xdr-content` bump on
-  staging by hand, as before. Moving only `global_ref` is fine too: the bot's scope test starts
-  at the higher of the two pins, so the module change you reviewed does not block later
-  content releases.
+- A modules release that is not content-only: open the usual bump on staging by hand and move
+  both `global_ref` and `xdr-content`, as before. Moving only `global_ref` leaves the bot
+  stopped at `not-content-only` for every later release, because `xdr-content` deploys the
+  whole content module (watchlists, workbooks and its Terraform included) at its own ref, so
+  the non-content change would ship with the next content bump. The run summary names the
+  files and says so.
 - A template or terragrunt change on staging: it crosses to customer in the bot's merge, but
   as a pull request that a person reviews and merges.
 - A merge conflict on customer: the bot opens a pull request whose merge commit contains the
@@ -50,10 +52,10 @@ pull request for review.
 
 ## Merge order for the first rollout
 
-`mdr-actions` first, merged with a merge commit so its `(feat)` commit headers release
-`v3.2.0`; then the live-staging and live-customer pull requests, which reference that tag;
-then the modules pull request, whose import callers reference it too. Confirm the tag
-contains the import fix before the modules merge.
+`mdr-actions` first; its tags are made by hand (there is no release automation in that
+repo), so after the merge tag the merge commit `v3.2.0` and move the floating `v3` tag to it.
+Then the live-staging and live-customer pull requests, which reference `v3.2.0`; then the
+modules pull request, whose import callers reference it too.
 
 ## The switches
 
