@@ -16,7 +16,7 @@ name: Bump Version Pin
 # released meanwhile.
 #
 # This workflow decides whether to OPEN a PR. Whether that PR may MERGE is
-# decided by the caller repository's required checks (the regression and a
+# decided by the caller repository's review rule and required checks (the regression and a
 # bump-guard that re-verifies the same conditions from the PR's own diff).
 
 on:
@@ -57,7 +57,7 @@ on:
         default: |
           azure/content/
       auto_merge:
-        description: Enable auto-merge on the PR (merges when the caller's required checks pass).
+        description: Enable auto-merge on the PR (merges once the caller's required review and checks pass).
         required: false
         type: boolean
         default: false
@@ -295,7 +295,7 @@ jobs:
           {
             echo "## Summary"
             echo
-            if [ "$AUTO_MERGE" = "true" ]; then HOW="it merges by itself when the required checks pass"; else HOW="a person merges it once the required checks pass"; fi
+            if [ "$AUTO_MERGE" = "true" ]; then HOW="it merges by itself once the required review and checks pass"; else HOW="a person merges it once the required checks pass"; fi
             echo "Releases ${SOURCE_REPOSITORY#*/} **${VERSION}** here. Only \`${PIN_KEY}\` moves (${CURRENT} → ${VERSION}); the range changes nothing outside the content paths, so \`${FLOOR_KEY}\` stays at ${FLOOR:-unset}. Opened automatically; ${HOW}."
             echo
             echo "## Pointers"
@@ -312,7 +312,7 @@ jobs:
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           echo "Opened ${PR_URL}" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$AUTO_MERGE" = "true" ]; then
-            # Merges once every required check on the base branch passes.
+            # Merges once the base branch's required review and checks pass.
             if gh pr merge --auto --merge "$PR_URL"; then
               echo "Auto-merge enabled." | tee -a "$GITHUB_STEP_SUMMARY"
             else
